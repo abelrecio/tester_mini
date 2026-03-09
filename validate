@@ -1,0 +1,125 @@
+#!/bin/sh
+#
+# Given a path to your shell, runs the tests for each stage
+# and reports ALL failures at the end
+
+tput() { command tput "$@" 2>/dev/null; }
+attr() { tput AF "$1" || tput setaf "$1"; }
+red() { attr 1; }
+green() { attr 2; }
+yellow() { attr 3; }
+reset() { tput me || tput sgr0; }
+die() { echo "$@"; exit 1; }
+
+while case "$1" in
+          -c) continue_p=true; true;;
+          -d) debug_p=true; true;;
+          *) false;;
+      esac; do shift; done
+
+if [ $# -lt 1 ] || [ $# -gt 3 ]; then
+    die "Usage: validate PATH_TO_SHELL [STAGE] [NUMBER]"
+fi
+
+sh_under_test=$(which "$1")
+sh_under_test=$(cd -P -- "$(dirname -- "$sh_under_test")" &&
+                    echo "$(pwd -P)/$(basename -- "$sh_under_test")")
+
+if [ ! -x "$sh_under_test" ]; then
+    die "Can't execute $sh_under_test; not running any tests."
+fi
+
+[ -x "$(which expect)" ] || die '"expect" is missing'
+
+byos=$(dirname -- "$0")
+if [ ! -d "$byos/stage_1" ]; then
+    die "Something went wrong; stage_1 missing in $byos."
+fi
+
+# build helpers
+for c in "$byos"/helpers/*.c; do
+    exe="$byos"/helpers/"$(basename "$c" .c)"
+    # shellcheck disable=SC3013
+    if [ ! -x "$exe" ] || [ "$c" -nt "$exe" ]; then "$c"; fi
+done
+
+log=$(mktemp -t byos-validate.XXXXXX)
+failures_log=$(mktemp -t byos-failures.XXXXXX)
+trap 'rm -f $log $failures_log' EXIT
+
+# Contadores globales
+total_tests=0
+passed_tests=0
+failed_tests=0
+
+do_stage() {
+    stage=$1
+    printf '%s%s:%s ' "$(yellow)" "$(basename "$stage")" "$(reset)"
+    for t in "$stage"/*.t; do
+        do_test "$stage" "$t"
+    done
+    echo
+}
+
+do_test() {
+    short=$(basename "$1")
+    test=$2
+    test_name=$(basename "$test")
+    
+    total_tests=$((total_tests + 1))
+    
+    if >"$log" "$byos"/helpers/timeout 15 \
+        "$byos"/helpers/harness.tcl "$test" "$sh_under_test"
+    then
+        printf '%s%s%s ' "$(green)" "$test_name" "$(reset)"
+        passed_tests=$((passed_tests + 1))
+    else
+        printf '%s%s%s ' "$(red)" "$test_name" "$(reset)"
+        failed_tests=$((failed_tests + 1))
+        has_failures=true
+        
+        # Guardar detalles del fallo
+        echo "========================================" >> "$failures_log"
+        echo "FAILED: $short/$test_name" >> "$failures_log"
+        echo "========================================" >> "$failures_log"
+        cat "$log" >> "$failures_log"
+        echo >> "$failures_log"
+    fi
+}
+
+if [ $# -eq 3 ]; then
+    if [ -n "${debug_p:-}" ]; then
+        exec expect -d "$byos"/helpers/harness.tcl "$byos/$2/$3"*.t "$sh_under_test"
+    else
+        exec "$byos"/helpers/harness.tcl "$byos/$2/$3"*.t "$sh_under_test"
+    fi
+elif [ $# -eq 2 ]; then
+    do_stage "$2"
+    exit
+fi
+
+for stage in "$byos"/stage_[0-9]; do
+    do_stage "$stage"
+done
+
+echo
+echo "========================================="
+echo "$(yellow)RESUMEN DE TESTS$(reset)"
+echo "========================================="
+echo "Total:   $total_tests tests"
+echo "$(green)Pasados: $passed_tests tests$(reset)"
+echo "$(red)Fallados: $failed_tests tests$(reset)"
+echo
+
+if [ -z "${has_failures:-}" ]; then
+    echo "$(yellow)⸙ Congratulations! ⸙$(reset)"
+    echo "Your shell passes all the tests.  Why don't you publish it,"
+    echo "and let julian@cipht.net know how you liked this tutorial?"
+else
+    echo "$(red)=========================================$(reset)"
+    echo "$(red)DETALLES DE TESTS FALLADOS:$(reset)"
+    echo "$(red)=========================================$(reset)"
+    cat "$failures_log"
+    echo
+    echo "$(yellow)Todavía hay $failed_tests test(s) por arreglar$(reset)"
+fi
