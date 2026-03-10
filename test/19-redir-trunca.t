@@ -1,0 +1,4 @@
+→ echo a > foo⏎
+→ echo b > foo⏎
+→ cat foo⏎
+↵ b
